@@ -1,0 +1,285 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8">
+<title>TurnitoArg ULTRA</title>
+
+<script type="module">
+import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
+import {
+  getAuth, createUserWithEmailAndPassword,
+  signInWithEmailAndPassword, onAuthStateChanged, signOut
+} from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
+
+import {
+  getFirestore, collection, addDoc, onSnapshot,
+  updateDoc, doc, arrayUnion, arrayRemove, getDoc,
+  deleteDoc, query, orderBy, setDoc
+} from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
+
+const firebaseConfig = {
+  apiKey: "AIzaSyDIuuojNXzkSh4RR4Adwkm1uWEjUZ2aP2w",
+  authDomain: "turnitoarg-7ace7.firebaseapp.com",
+  projectId: "turnitoarg-7ace7",
+  storageBucket: "turnitoarg-7ace7.firebasestorage.app",
+  messagingSenderId: "793271454131",
+  appId: "1:793271454131:web:f0224ce0646a2beaf363c6"
+};
+
+const app = initializeApp(firebaseConfig);
+const auth = getAuth(app);
+const db = getFirestore(app);
+
+let unsubMatches=null;
+let unsubChat=null;
+let currentMatch=null;
+
+// AUTH
+window.register = async ()=>{
+  try {
+    const cred = await createUserWithEmailAndPassword(auth,email.value,pass.value);
+
+    await setDoc(doc(db,"users",cred.user.uid),{
+      email:cred.user.email,
+      partidos:0,
+      ganados:0,
+      perdidos:0,
+      rating:1000
+    });
+
+    alert("Registrado correctamente");
+
+  } catch(e){
+    console.error(e);
+    alert(e.message);
+  }
+};
+
+window.login = async ()=>{
+  try {
+    await signInWithEmailAndPassword(auth,email.value,pass.value);
+  } catch(e){
+    console.error(e);
+    alert(e.message);
+  }
+};
+
+window.logout = ()=> signOut(auth);
+
+onAuthStateChanged(auth,user=>{
+  if(user){
+    authDiv.style.display="none";
+    appDiv.style.display="block";
+    cargarPartidos();
+    cargarRanking();
+  } else {
+    authDiv.style.display="block";
+    appDiv.style.display="none";
+  }
+});
+
+// CREAR PARTIDO
+window.crearPartido = async ()=>{
+  await addDoc(collection(db,"partidos"),{
+    zona:zona.value,
+    fecha:fecha.value,
+    hora:hora.value,
+    jugadores:[auth.currentUser.uid],
+    teamA:[],
+    teamB:[],
+    votos:[],
+    resultadoFinal:null,
+    max:10,
+    creador:auth.currentUser.uid
+  });
+};
+
+// LISTA PARTIDOS
+function cargarPartidos(){
+  if(unsubMatches) unsubMatches();
+
+  unsubMatches = onSnapshot(query(collection(db,"partidos"),orderBy("fecha")),snap=>{
+    partidos.innerHTML="";
+
+    snap.forEach(d=>{
+      const p=d.data();
+      const id=d.id;
+
+      const estoy = p.jugadores.includes(auth.currentUser.uid);
+      const lleno = p.jugadores.length>=p.max;
+
+      partidos.innerHTML+=`
+      <div class="card">
+      <b>${p.zona}</b> ${p.fecha} ${p.hora}<br>
+      👥 ${p.jugadores.length}/${p.max}<br>
+      🅰 ${p.teamA.length} vs 🅱 ${p.teamB.length}<br>
+      ${p.resultadoFinal?`🏁 ${p.resultadoFinal}`:""}<br>
+
+      ${!estoy&&!lleno?`<button onclick="join('${id}')">Entrar</button>`:""}
+      ${estoy?`<button onclick="leave('${id}')">Salir</button>`:""}
+      <button onclick="equipo('${id}','A')">Equipo A</button>
+      <button onclick="equipo('${id}','B')">Equipo B</button>
+      <button onclick="abrirChat('${id}')">Chat</button>
+      <button onclick="votar('${id}')">Votar</button>
+      <button onclick="resolver('${id}')">Resolver</button>
+      </div>`;
+    });
+  });
+}
+
+// JOIN
+window.join = async id=>{
+  const ref=doc(db,"partidos",id);
+  const p=(await getDoc(ref)).data();
+
+  if(p.jugadores.length>=p.max) return;
+  if(p.jugadores.includes(auth.currentUser.uid)) return;
+
+  await updateDoc(ref,{jugadores:arrayUnion(auth.currentUser.uid)});
+};
+
+window.leave = async id=>{
+  await updateDoc(doc(db,"partidos",id),{
+    jugadores:arrayRemove(auth.currentUser.uid),
+    teamA:arrayRemove(auth.currentUser.uid),
+    teamB:arrayRemove(auth.currentUser.uid)
+  });
+};
+
+// EQUIPOS
+window.equipo = async (id,t)=>{
+  const ref=doc(db,"partidos",id);
+
+  await updateDoc(ref,{
+    teamA: t=="A"?arrayUnion(auth.currentUser.uid):arrayRemove(auth.currentUser.uid),
+    teamB: t=="B"?arrayUnion(auth.currentUser.uid):arrayRemove(auth.currentUser.uid)
+  });
+};
+
+// CHAT
+window.abrirChat = id=>{
+  currentMatch=id;
+  chatBox.style.display="block";
+
+  if(unsubChat) unsubChat();
+
+  unsubChat=onSnapshot(collection(db,`partidos/${id}/chat`),snap=>{
+    mensajes.innerHTML="";
+    snap.forEach(m=>{
+      const d=m.data();
+      mensajes.innerHTML+=`<div>${d.user}: ${d.text}</div>`;
+    });
+  });
+};
+
+window.sendMsg = async ()=>{
+  await addDoc(collection(db,`partidos/${currentMatch}/chat`),{
+    user:auth.currentUser.email,
+    text:msg.value,
+    ts:Date.now()
+  });
+  msg.value="";
+};
+
+// VOTAR
+window.votar = async id=>{
+  const r=prompt("Resultado A-B");
+  if(!r) return;
+
+  await updateDoc(doc(db,"partidos",id),{
+    votos:arrayUnion({uid:auth.currentUser.uid,res:r})
+  });
+};
+
+// RESOLVER
+window.resolver = async id=>{
+  const ref=doc(db,"partidos",id);
+  const p=(await getDoc(ref)).data();
+
+  const conteo={};
+  p.votos.forEach(v=> conteo[v.res]=(conteo[v.res]||0)+1);
+
+  let best=null,max=0;
+  for(const r in conteo){
+    if(conteo[r]>max){max=conteo[r];best=r}
+  }
+
+  if(max<=p.jugadores.length/2) return alert("Sin consenso");
+
+  await updateDoc(ref,{resultadoFinal:best});
+
+  const [a,b]=best.split("-").map(Number);
+  const ganaA = a>b;
+
+  for(const uid of p.jugadores){
+    const uref=doc(db,"users",uid);
+    const u=(await getDoc(uref)).data();
+
+    const esA = p.teamA.includes(uid);
+    const win = (esA && ganaA) || (!esA && !ganaA);
+
+    await updateDoc(uref,{
+      partidos:u.partidos+1,
+      ganados:u.ganados+(win?1:0),
+      perdidos:u.perdidos+(win?0:1),
+      rating:u.rating+(win?15:-10)
+    });
+  }
+
+  alert("Stats actualizadas");
+};
+
+// RANKING
+function cargarRanking(){
+  onSnapshot(collection(db,"users"),snap=>{
+    ranking.innerHTML="<h3>Ranking</h3>";
+    snap.forEach(u=>{
+      const d=u.data();
+      ranking.innerHTML+=`${d.email} ⭐ ${d.rating}<br>`;
+    });
+  });
+}
+
+</script>
+
+<style>
+body{background:#0f172a;color:white;font-family:sans-serif;text-align:center}
+button,input{padding:10px;margin:5px;border-radius:8px}
+button{background:#22c55e;border:none}
+.card{background:#1e293b;margin:10px;padding:10px;border-radius:10px}
+#chatBox{position:fixed;bottom:0;width:100%;background:#111}
+</style>
+</head>
+
+<body>
+
+<h1>⚽ TurnitoArg ULTRA</h1>
+
+<div id="authDiv">
+<input id="email" type="email"><br>
+<input id="pass" type="password"><br>
+<button onclick="register()">Register</button>
+<button onclick="login()">Login</button>
+</div>
+
+<div id="appDiv" style="display:none">
+<button onclick="logout()">Salir</button>
+
+<h2>Crear</h2>
+<input id="zona">
+<input id="fecha" type="date">
+<input id="hora" type="time">
+<button onclick="crearPartido()">Crear</button>
+
+<div id="partidos"></div>
+<div id="ranking"></div>
+</div>
+
+<div id="chatBox">
+<div id="mensajes"></div>
+<input id="msg">
+<button onclick="sendMsg()">Enviar</button>
+</div>
+
+</body>
+</html>
